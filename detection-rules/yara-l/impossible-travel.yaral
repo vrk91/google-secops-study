@@ -1,0 +1,62 @@
+// YARA-L 2.0 — Impossible Travel Detection
+// Study Notes
+//
+// Learning: This rule correlates TWO login events for the same user
+// where the source countries differ and the time gap is too short
+// for physical travel (e.g., login from Canada then India 10 min later).
+//
+// This is a multi-event correlation rule — more complex than the brute force
+// rule. YARA-L supports joining events using the $variable = $variable syntax.
+//
+// Key learning: UDM normalizes geolocation from many log sources into
+// principal.location.country_or_region — so this rule works whether
+// the logs came from Okta, Azure AD, Google Workspace, or a custom IdP.
+
+rule impossible_travel {
+  meta:
+    author          = "Vivek Kataria — study rule"
+    description     = "Detects user logins from two geographically distant locations within a short time window"
+    severity        = "HIGH"
+    mitre_attack_tactic      = "Initial Access"
+    mitre_attack_technique   = "Valid Accounts"
+    mitre_attack_technique_id = "T1078"
+    false_positives = "VPN usage, corporate proxies routing through distant regions"
+    version         = "1.0"
+
+  events:
+    // First login event
+    $login1.metadata.event_type         = "USER_LOGIN"
+    $login1.security_result.action      = "ALLOW"
+    $login1.target.user.userid          = $user
+
+    // Second login event — same user
+    $login2.metadata.event_type         = "USER_LOGIN"
+    $login2.security_result.action      = "ALLOW"
+    $login2.target.user.userid          = $user  // joined by same $user variable
+
+    // Events must be in different countries
+    $login1.principal.location.country_or_region != $login2.principal.location.country_or_region
+
+    // Second event must happen AFTER first event
+    $login2.metadata.event_timestamp.seconds > $login1.metadata.event_timestamp.seconds
+
+  match:
+    $user over 2h  // look for this pattern within a 2-hour window
+
+  condition:
+    // Both events must exist (the join must succeed)
+    $login1 and $login2
+
+  outcome:
+    $risk_score = 85
+    $user_id                = $login1.target.user.userid
+    $first_login_country    = $login1.principal.location.country_or_region
+    $first_login_ip         = $login1.principal.ip
+    $first_login_time       = $login1.metadata.event_timestamp.seconds
+    $second_login_country   = $login2.principal.location.country_or_region
+    $second_login_ip        = $login2.principal.ip
+    $second_login_time      = $login2.metadata.event_timestamp.seconds
+
+  options:
+    allow_zero_values = false
+}

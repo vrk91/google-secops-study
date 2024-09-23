@@ -1,0 +1,67 @@
+// YARA-L 2.0 Detection Rule — Brute Force Login Attempt
+// Study Notes
+//
+// Learning: YARA-L is SecOps's rule language. Unlike Splunk SPL or KQL,
+// YARA-L is designed around the UDM (Unified Data Model) — a normalized
+// schema that represents events from ANY log source in a consistent way.
+//
+// Key UDM fields for auth events:
+//   metadata.event_type    = "USER_LOGIN"
+//   target.user.userid     = the account being logged into
+//   principal.ip           = source IP of the login attempt
+//   security_result.action = "ALLOW" or "BLOCK"
+//
+// Rule structure:
+//   meta   → rule metadata (author, severity, MITRE ATT&CK mapping)
+//   events → conditions that must match (filter events from UDM)
+//   match  → grouping variable (correlate events across the same entity)
+//   condition → how many matching events trigger the detection
+//   outcome → fields to include in the alert
+//   options → time window and dedup settings
+
+rule brute_force_login_attempt {
+  meta:
+    author          = "Vivek Kataria — study rule"
+    description     = "Detects multiple failed login attempts from the same IP within a short window"
+    severity        = "MEDIUM"
+    priority        = "MEDIUM"
+    // MITRE ATT&CK: T1110 — Brute Force
+    mitre_attack_tactic     = "Credential Access"
+    mitre_attack_technique  = "Brute Force"
+    mitre_attack_technique_id = "T1110"
+    reference       = "https://attack.mitre.org/techniques/T1110/"
+    // false_positives: users with forgotten passwords, automated testing tools
+    false_positives = "Legitimate automated testing, password reset flows"
+    version         = "1.0"
+
+  events:
+    // Match failed login events
+    $login.metadata.event_type          = "USER_LOGIN"
+    $login.security_result.action       = "BLOCK"   // or "FAIL" depending on log source
+
+    // Capture the source IP for correlation
+    $login.principal.ip                 = $src_ip
+
+    // Capture the target user for context in the alert
+    $login.target.user.userid           = $target_user
+
+  // Group by source IP — detect brute force from the same attacker IP
+  match:
+    $src_ip over 10m  // correlate events within a 10-minute window
+
+  condition:
+    // Alert if same IP has 5+ failed logins within the window
+    // Tune this threshold based on your environment's normal behavior
+    #login >= 5
+
+  outcome:
+    $risk_score = 65
+    $source_ip = array_distinct($login.principal.ip)
+    $targeted_users = array_distinct($login.target.user.userid)
+    $failed_login_count = count($login.metadata.event_type)
+    $first_seen = min($login.metadata.event_timestamp.seconds)
+    $last_seen  = max($login.metadata.event_timestamp.seconds)
+
+  options:
+    allow_zero_values = false
+}
